@@ -1,5 +1,7 @@
 # 小狐英语点读
 
+持续开发中：原生 Android 点读体验。
+
 原生 Android 英语课本点读机原型，使用 Java 和系统 TextToSpeech 实现。
 
 ## 当前功能
