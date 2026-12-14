@@ -1,0 +1,21 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>小狐英语点读</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header><nav><strong><i class="avatar"></i>小狐英语点读</strong><button id="saved">生词本</button><button id="library"><span data-icon="book"></span>切换教材</button></nav></header>
+<main>
+<section class="heading"><button id="contents"><span data-icon="list"></span><span id="bookName">三年级上册 · 示例课本</span>⌄</button><div class="pages"><button id="prev" aria-label="上一页">‹</button><span id="counter"></span><button id="next" aria-label="下一页">›</button></div></section>
+<article>
+<section class="title"><b id="unit"></b><h1 id="topic"></h1><button id="words" aria-pressed="false">单词</button><button id="edit" hidden>校对</button><select id="mode" hidden aria-label="识别模式"><option>智能</option><option>普通</option><option>气泡</option></select><button id="translate" aria-pressed="true">中文<span></span></button></section>
+<div class="spread"><div id="picture"><img src="school.svg" alt="芬恩和莉莉在校门口打招呼"><canvas hidden></canvas><div id="spots"></div></div><div id="lines"></div></div>
+<footer><button id="rate">1.0× 语速</button><button id="play"></button><button id="repeat" aria-pressed="false"><span data-icon="repeat"></span>单句循环</button></footer>
+</article>
+</main>
+<dialog id="shelf"><button class="close" aria-label="关闭">×</button><h2>切换教材</h2><button id="sample">三年级上册 · 原创示例</button> <button id="import">导入照片 / PDF</button><input type="file" accept="application/pdf,image/*" hidden>
+<h3>国家中小学智慧教育平台</h3><p>选择版本前往官方平台。若详情页未加载，请从平台官网进入「教材」。已有教材文件，可导入照片或 PDF 离线识别点读。</p>
+<select id="grade" aria-label="年级"></select> <select id="term" aria-label="学期"><option>上册</option><option>下册</option></select>
+<div id="catalog"></div><a href="https://basic.smartedu.cn/" target="_blank" rel="noopener">打开平台官网 ↗</a></dialog>
+<dialog id="menu"><button class="close" aria-label="关闭">×</button><h2>课本目录</h2><div id="units"></div></dialog>
+<output hidden></output>
+<script src="books.js"></script><script src="lessons.js"></script><script src="pdf.min.js"></script><script src="pdf.worker.min.js"></script><script src="tesseract.min.js"></script><script src="engine.js"></script><script src="reader.js"></script><script src="app.js"></script></body></html>
+
+
+

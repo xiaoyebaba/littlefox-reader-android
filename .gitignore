@@ -1,0 +1,13 @@
+# Android project outputs
+build/
+*.jks
+*.keystore
+*.apk
+*.aab
+
+# IDE and local files
+.idea/
+*.iml
+local.properties
+.DS_Store
+Thumbs.db
