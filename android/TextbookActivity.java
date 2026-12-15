@@ -9,7 +9,6 @@ import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.*;
 import android.provider.OpenableColumns;
-import android.speech.tts.TextToSpeech;
 import android.util.Base64;
 import android.webkit.*;
 import android.view.View;
@@ -37,9 +36,9 @@ public final class TextbookActivity extends Activity {
     private View selectedLine;
     private WebView engine;
     private Uri document;
-    private boolean pdf, ready, busy, voiceReady;
+    private boolean pdf, ready, busy;
     private int page, total, job;
-    private TextToSpeech voice;
+    private OfflineVoice voice;
     private ScrollView scroll;
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
@@ -97,9 +96,7 @@ public final class TextbookActivity extends Activity {
         catch (org.json.JSONException error) { shelf = new JSONArray(); }
         updateButtons();
         createEngine();
-        voice = new TextToSpeech(this, code -> timer.post(() -> {
-            if (voice != null && code == TextToSpeech.SUCCESS) voiceReady = voice.setLanguage(Locale.US) >= 0;
-        }));
+        voice = new OfflineVoice(this);
     }
 
     private void createEngine() {
@@ -393,9 +390,7 @@ public final class TextbookActivity extends Activity {
         if (selectedLine != null) selectedLine.setBackgroundColor(Color.TRANSPARENT);
         selectedLine = hotspot;
         hotspot.setBackgroundColor(0x704FCBA6);
-        if (!voiceReady || voice.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ocr") == TextToSpeech.ERROR) {
-            Toast.makeText(this, "系统英文语音不可用", Toast.LENGTH_SHORT).show();
-        }
+        voice.speak(text, 1.0f, null, () -> Toast.makeText(this, "内置英文朗读失败，请重试", Toast.LENGTH_LONG).show());
     }
 
     @Override protected void onStop() { if (voice != null) voice.stop(); super.onStop(); }
@@ -405,7 +400,7 @@ public final class TextbookActivity extends Activity {
         timer.removeCallbacksAndMessages(null);
         io.shutdownNow();
         if (engine != null) engine.destroy();
-        if (voice != null) { voice.shutdown(); voice = null; }
+        if (voice != null) { voice.close(); voice = null; }
         super.onDestroy();
     }
 }

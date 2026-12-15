@@ -17,7 +17,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
-import android.speech.tts.TextToSpeech;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.Base64;
@@ -90,7 +89,7 @@ public final class BookLibraryActivity extends Activity {
     private TextView catalogStatus;
     private EditText catalogSearch;
     private WebView ocr;
-    private TextToSpeech voice;
+    private OfflineVoice voice;
     private FrameLayout pageFrame;
     private ImageView pageImage;
     private TextView readerStatus;
@@ -100,7 +99,6 @@ public final class BookLibraryActivity extends Activity {
     private View speakingHotspot;
     private Book current;
     private boolean ocrReady;
-    private boolean voiceReady;
     private boolean downloading;
     private volatile boolean cancelDownload;
     private int pageIndex;
@@ -127,19 +125,7 @@ public final class BookLibraryActivity extends Activity {
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         readShelf();
         buildBase();
-        voice = new TextToSpeech(this, result -> main.post(() -> {
-            if (voice == null || result != TextToSpeech.SUCCESS) return;
-            voiceReady = voice.setLanguage(Locale.US) >= 0;
-            voice.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
-                @Override public void onStart(String id) { android.util.Log.d("LittleFoxVoice", "Started reading textbook line"); }
-                @Override public void onDone(String id) { android.util.Log.d("LittleFoxVoice", "Finished reading textbook line"); }
-                @Override public void onError(String id) {
-                    main.post(() -> {
-                        if (!isDestroyed() && "reader".equals(screen)) showVoiceError();
-                    });
-                }
-            });
-        }));
+        voice = new OfflineVoice(this);
         showShelf();
         updater = new AppUpdater(this, state);
         updater.check(false);
@@ -1061,13 +1047,13 @@ public final class BookLibraryActivity extends Activity {
         if (speakingHotspot != null) speakingHotspot.setBackground(shape(Color.TRANSPARENT, 4));
         speakingHotspot = hotspot;
         hotspot.setBackground(shape(0x66F6BF43, 4));
-        if (!voiceReady || voice.speak(line, TextToSpeech.QUEUE_FLUSH, null, "book-line") == TextToSpeech.ERROR) {
-            showVoiceError();
-        }
+        voice.speak(line, 1.0f, () -> {
+            if (speakingHotspot == hotspot) speakingHotspot.setBackground(shape(Color.TRANSPARENT, 4));
+        }, this::showVoiceError);
     }
 
     private void showVoiceError() {
-        Toast.makeText(this, "英文朗读失败，请检查系统文字转语音设置", Toast.LENGTH_LONG).show();
+        Toast.makeText(this, "内置英文朗读失败，请重试", Toast.LENGTH_LONG).show();
     }
 
     private void showRecognizedLines() {
@@ -1084,7 +1070,7 @@ public final class BookLibraryActivity extends Activity {
                 if (lines[which].equals(candidate.getContentDescription())) { target = candidate; break; }
             }
             if (target != null) speak(lines[which], target);
-            else if (voiceReady) voice.speak(lines[which], TextToSpeech.QUEUE_FLUSH, null, "book-line");
+            else voice.speak(lines[which], 1.0f, null, this::showVoiceError);
         }).show();
     }
 
@@ -1155,7 +1141,7 @@ public final class BookLibraryActivity extends Activity {
         pageWorker.shutdownNow();
         main.removeCallbacksAndMessages(null);
         if (updater != null) updater.destroy();
-        if (voice != null) { voice.stop(); voice.shutdown(); }
+        if (voice != null) voice.close();
         if (ocr != null) ocr.destroy();
         super.onDestroy();
     }

@@ -22,7 +22,7 @@ import javax.net.ssl.HttpsURLConnection;
 
 final class AppUpdater {
     private static final String RELEASES = "https://github.com/xiaoyebaba/littlefox-reader-android/releases/";
-    private static final int MAX_APK_BYTES = 100 * 1024 * 1024;
+    private static final int MAX_APK_BYTES = 200 * 1024 * 1024;
     static final int INSTALL_PERMISSION = 71;
     private final Activity activity;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -229,8 +229,8 @@ final class AppUpdater {
                         "objects.githubusercontent.com".equals(host))) throw new IOException("Unexpected update URL");
             HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
             connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(12000);
-            connection.setReadTimeout(20000);
+            connection.setConnectTimeout(15000);
+            connection.setReadTimeout(45000);
             connection.setRequestProperty("User-Agent", "LittleFox-Android-Updater");
             boolean keep = false;
             try {

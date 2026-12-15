@@ -22,9 +22,27 @@ async function recognize(canvas, cleanBackground = true) {
     ctx.putImageData(pixels,0,0);
   }
   const {data} = await worker.recognize(cleanBackground ? clean : canvas);
-  return data.lines.filter(line => line.confidence > 32).map(line => ({
-    ...line.bbox, text:line.text.trim().replace(/(^|\s)\|(?=\s|[’']|$)/g, '$1I')
-  }));
+  return data.lines.filter(line => line.confidence > 32).flatMap(line => {
+    const cleanText = text => text.trim().replace(/(^|\s)\|(?=\s|[’']|$)/g, '$1I');
+    if (cleanBackground || !line.words?.length) return [{...line.bbox, text: cleanText(line.text)}];
+    // Sparse recognition can group words across the borders of adjacent table cells.
+    const groups = [[]];
+    for (const word of line.words) {
+      const group = groups.at(-1);
+      const previous = group.at(-1);
+      const height = Math.max(1, word.bbox.y1 - word.bbox.y0);
+      if (previous && word.bbox.x0 - previous.bbox.x1 > 1.25 * height) groups.push([]);
+      groups.at(-1).push(word);
+    }
+    if (groups.length === 1) return [{...line.bbox, text: cleanText(line.text)}];
+    return groups.map(words => ({
+      x0: Math.min(...words.map(word => word.bbox.x0)),
+      y0: Math.min(...words.map(word => word.bbox.y0)),
+      x1: Math.max(...words.map(word => word.bbox.x1)),
+      y1: Math.max(...words.map(word => word.bbox.y1)),
+      text: cleanText(words.map(word => word.text).join(' '))
+    }));
+  });
 }
 
 async function readPage(source, number) {
