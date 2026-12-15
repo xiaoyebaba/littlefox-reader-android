@@ -69,10 +69,10 @@ public final class BookLibraryActivity extends Activity {
         "https://huggingface.co/datasets/xioaye/scanread-updates/resolve/main/catalog.json?download=true"
     };
     private static final String OCR_URL = "https://ocr.invalid/native-ocr.html";
-    private static final int GREEN = Color.rgb(18, 145, 111);
-    private static final int INK = Color.rgb(35, 57, 54);
-    private static final int MUTED = Color.rgb(104, 122, 116);
-    private static final int PAPER = Color.rgb(247, 248, 242);
+    private static final int GREEN = FoxTheme.GREEN;
+    private static final int INK = FoxTheme.INK;
+    private static final int MUTED = FoxTheme.MUTED;
+    private static final int PAPER = FoxTheme.PAPER;
     private static final int MAX_PAGE_BYTES = 16 * 1024 * 1024;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();

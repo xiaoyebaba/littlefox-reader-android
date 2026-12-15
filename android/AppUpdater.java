@@ -1,7 +1,7 @@
 package cn.littlefox.reader;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -10,8 +10,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
-import android.widget.ProgressBar;
-import android.widget.Toast;
 import org.json.JSONObject;
 import java.io.*;
 import java.net.URL;
@@ -30,7 +28,7 @@ final class AppUpdater {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private boolean busy;
     private boolean awaitingPermission;
-    private AlertDialog dialog;
+    private Dialog dialog;
     private Release pendingOffer;
 
     AppUpdater(Activity activity, Bundle state) {
@@ -41,23 +39,38 @@ final class AppUpdater {
     void save(Bundle state) { state.putBoolean("updatePermissionPending", awaitingPermission); }
 
     void check(boolean manual) {
-        if (busy || awaitingPermission) return;
+        UpdateActivity page = activity instanceof UpdateActivity ? (UpdateActivity) activity : null;
+        if (manual && page == null) {
+            pendingOffer = null;
+            activity.startActivity(new Intent(activity, UpdateActivity.class));
+            return;
+        }
+        if (busy) return;
+        if (awaitingPermission) {
+            if (page != null) showInstallReady();
+            return;
+        }
         busy = true;
+        if (page != null) page.showState("正在检查更新…", "", "", null, false);
         worker.execute(() -> {
             try {
                 Release release = fetchRelease();
                 boolean newer = release.code > versionCode(packageInfo());
                 done(() -> {
-                    if (newer) {
+                    if (page != null) {
+                        if (newer) showAvailable(page, release);
+                        else page.showState("已是最新版本", "", "重新检查", () -> check(true), false);
+                    } else if (newer) {
                         pendingOffer = release;
                         showPendingOffer();
-                    } else if (manual) {
-                        toast("当前已是最新版本 " + release.name);
                     }
                 });
             } catch (Exception error) {
                 android.util.Log.w("LittleFoxUpdate", "Update check failed", error);
-                done(() -> { if (manual) toast("检查更新失败，请确认可以访问 GitHub 后重试"); });
+                done(() -> {
+                    if (page != null) page.showState("检查更新失败", "请确认网络可以访问 GitHub。",
+                        "重试", () -> check(true), false);
+                });
             }
         });
     }
@@ -85,19 +98,19 @@ final class AppUpdater {
 
     private void offer(Release release) {
         if (dialog != null && dialog.isShowing()) return;
-        dialog = new AlertDialog.Builder(activity).setTitle("发现新版本 " + release.name)
-            .setMessage("下载完成后，按 Android 的提示确认安装。")
-            .setNegativeButton("稍后", null)
-            .setPositiveButton("下载更新", (d, which) -> download(release)).show();
+        dialog = FoxTheme.prompt(activity, "发现新版本 " + release.name,
+            "打开软件更新页查看并下载新版本。", "查看更新", () -> check(true));
     }
 
-    private void download(Release release) {
+    private void showAvailable(UpdateActivity page, Release release) {
+        page.showState("发现新版本 " + release.name, String.format(java.util.Locale.CHINA,
+            "安装包 %.1f MB", release.size / (1024.0 * 1024)), "下载更新", () -> download(page, release), true);
+    }
+
+    private void download(UpdateActivity page, Release release) {
         if (busy) return;
         busy = true;
-        ProgressBar progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setMax(100);
-        dialog = new AlertDialog.Builder(activity).setTitle("正在下载更新")
-            .setView(progress).setCancelable(false).show();
+        page.downloadProgress(0, release.size);
         worker.execute(() -> {
             File verified = UpdateApkProvider.apk(activity);
             File partial = null;
@@ -118,7 +131,11 @@ final class AppUpdater {
                         int nextPercent = (int) (100L * size / release.size);
                         if (nextPercent != percent) {
                             percent = nextPercent;
-                            activity.runOnUiThread(() -> progress.setProgress(nextPercent));
+                            activity.runOnUiThread(() -> {
+                                if (!activity.isFinishing() && !activity.isDestroyed()) {
+                                    page.downloadProgress(nextPercent, release.size);
+                                }
+                            });
                         }
                     }
                     if (size != release.size) throw new IOException("Incomplete APK");
@@ -127,12 +144,18 @@ final class AppUpdater {
                 verifyPackage(partial, release.code);
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
                 android.system.Os.rename(partial.getAbsolutePath(), verified.getAbsolutePath());
-                done(() -> { dialog.dismiss(); install(); });
+                done(this::showInstallReady);
             } catch (Exception error) {
                 android.util.Log.w("LittleFoxUpdate", "Update download failed", error);
-                done(() -> { dialog.dismiss(); toast("下载或校验失败，请稍后重试"); });
+                done(() -> page.showState("更新未下载完成", "下载或安装包校验失败，请重试。",
+                    "重新下载", () -> download(page, release), true));
             } finally { if (partial != null) partial.delete(); }
         });
+    }
+
+    private void showInstallReady() {
+        ((UpdateActivity) activity).showState("安装包已就绪", "下载和校验已完成，安装时请按 Android 提示确认。",
+            "安装更新", this::install, true);
     }
 
     private PackageInfo packageInfo() throws PackageManager.NameNotFoundException {
@@ -162,33 +185,38 @@ final class AppUpdater {
     }
 
     private void install() {
-        if (!UpdateApkProvider.apk(activity).isFile()) { toast("下载文件已失效，请重新检查更新"); return; }
+        UpdateActivity page = (UpdateActivity) activity;
+        if (!UpdateApkProvider.apk(activity).isFile()) {
+            page.showState("安装包已失效", "请重新检查并下载更新。", "检查更新", () -> check(true), false);
+            return;
+        }
         if (!activity.getPackageManager().canRequestPackageInstalls()) {
-            dialog = new AlertDialog.Builder(activity).setTitle("允许安装更新")
-                .setMessage("在系统设置中开启「允许来自此来源的应用」，返回后即可确认安装。")
-                .setNegativeButton("取消", null).setPositiveButton("打开设置", (d, which) -> {
+            dialog = FoxTheme.prompt(activity, "允许安装更新",
+                "在系统设置中开启「允许来自此来源的应用」，返回后即可确认安装。", "打开设置", () -> {
                     try {
                         awaitingPermission = true;
                         activity.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:" + activity.getPackageName())), INSTALL_PERMISSION);
                     } catch (ActivityNotFoundException | SecurityException e) {
                         awaitingPermission = false;
-                        toast("无法打开安装权限设置");
+                        page.showState("无法打开安装权限设置", "", "重试安装", this::install, true);
                     }
-                }).show();
+                });
             return;
         }
         Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(UpdateApkProvider.URI,
             "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try { activity.startActivity(intent); }
-        catch (ActivityNotFoundException | SecurityException e) { toast("无法启动 Android 安装器"); }
+        catch (ActivityNotFoundException | SecurityException e) {
+            page.showState("无法启动 Android 安装器", "", "重试安装", this::install, true);
+        }
     }
 
     void permissionReturned() {
         if (!awaitingPermission) return;
         awaitingPermission = false;
         if (activity.getPackageManager().canRequestPackageInstalls()) install();
-        else toast("未开启安装权限，可从检查更新重新开始");
+        else showInstallReady();
     }
 
     private static HttpsURLConnection connect(String address) throws IOException {
@@ -222,8 +250,6 @@ final class AppUpdater {
             if (!activity.isFinishing() && !activity.isDestroyed()) task.run();
         });
     }
-
-    private void toast(String message) { Toast.makeText(activity, message, Toast.LENGTH_SHORT).show(); }
 
     void destroy() {
         worker.shutdownNow();
