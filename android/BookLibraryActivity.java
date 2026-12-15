@@ -76,6 +76,7 @@ public final class BookLibraryActivity extends Activity {
     private static final int MAX_PAGE_BYTES = 16 * 1024 * 1024;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService pageWorker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Book> books = new ArrayList<>();
     private final List<Book> catalog = new ArrayList<>();
@@ -98,7 +99,6 @@ public final class BookLibraryActivity extends Activity {
     private Button nextPage;
     private View speakingHotspot;
     private Book current;
-    private Bitmap currentBitmap;
     private boolean ocrReady;
     private boolean voiceReady;
     private boolean downloading;
@@ -106,6 +106,12 @@ public final class BookLibraryActivity extends Activity {
     private int pageIndex;
     private int pageCount;
     private int ocrJob;
+    private boolean readingPage;
+    private Runnable pendingOcr;
+    private Runnable pageTimeout;
+    private Button readerAction;
+    private Button backButton, settingsButton;
+    private AppUpdater updater;
     private String screen = "shelf";
     private boolean catalogLoaded;
     private JSONArray recognizedLines = new JSONArray();
@@ -121,11 +127,22 @@ public final class BookLibraryActivity extends Activity {
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         readShelf();
         buildBase();
-        createOcr();
         voice = new TextToSpeech(this, result -> main.post(() -> {
-            if (voice != null && result == TextToSpeech.SUCCESS) voiceReady = voice.setLanguage(Locale.US) >= 0;
+            if (voice == null || result != TextToSpeech.SUCCESS) return;
+            voiceReady = voice.setLanguage(Locale.US) >= 0;
+            voice.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                @Override public void onStart(String id) { android.util.Log.d("LittleFoxVoice", "Started reading textbook line"); }
+                @Override public void onDone(String id) { android.util.Log.d("LittleFoxVoice", "Finished reading textbook line"); }
+                @Override public void onError(String id) {
+                    main.post(() -> {
+                        if (!isDestroyed() && "reader".equals(screen)) showVoiceError();
+                    });
+                }
+            });
         }));
         showShelf();
+        updater = new AppUpdater(this, state);
+        updater.check(false);
     }
 
     private void readShelf() {
@@ -167,13 +184,18 @@ public final class BookLibraryActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(12), dp(6), dp(16), dp(6));
         header.setBackgroundColor(Color.WHITE);
-        Button back = button("‹", this::onBackPressed);
-        back.setTextSize(26);
-        header.addView(back, new LinearLayout.LayoutParams(dp(44), dp(48)));
+        backButton = button("‹", this::onBackPressed);
+        backButton.setContentDescription("返回书架");
+        backButton.setTextSize(26);
+        header.addView(backButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
         headerTitle = text("我的课本", 19, INK);
         headerTitle.setTypeface(null, 1);
         headerTitle.setPadding(dp(8), 0, 0, 0);
+        headerTitle.setMaxLines(1);
+        headerTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         header.addView(headerTitle, new LinearLayout.LayoutParams(0, dp(48), 1));
+        settingsButton = button("更多", this::showSettings);
+        header.addView(settingsButton, new LinearLayout.LayoutParams(-2, dp(48)));
         root.addView(header, new LinearLayout.LayoutParams(-1, dp(60)));
         bodyScroll = new ScrollView(this);
         bodyScroll.setFillViewport(true);
@@ -240,7 +262,10 @@ public final class BookLibraryActivity extends Activity {
     }
 
     private void showShelf() {
+        cancelPage();
         screen = "shelf";
+        backButton.setVisibility(View.GONE);
+        settingsButton.setVisibility(View.VISIBLE);
         headerTitle.setText("我的课本");
         body.removeAllViews();
         TextView intro = text("家长导入或下载教材，孩子打开书架后可离线点读。", 14, MUTED);
@@ -267,6 +292,14 @@ public final class BookLibraryActivity extends Activity {
             return;
         }
         for (Book book : new ArrayList<>(books)) addBookCard(book);
+    }
+
+    private void showSettings() {
+        new AlertDialog.Builder(this).setTitle("更多")
+            .setItems(new String[]{"检查软件更新", "示例课文与生词本"}, (dialog, which) -> {
+                if (which == 0) updater.check(true);
+                else startActivity(new Intent(this, MainActivity.class));
+            }).show();
     }
 
     private void addBookCard(Book book) {
@@ -318,6 +351,8 @@ public final class BookLibraryActivity extends Activity {
 
     private void showCatalog() {
         screen = "catalog";
+        backButton.setVisibility(View.VISIBLE);
+        settingsButton.setVisibility(View.GONE);
         headerTitle.setText("电子教材");
         body.removeAllViews();
         TextView intro = text("选择年级和册次，教材下载后可离线点读。", 14, MUTED);
@@ -646,6 +681,10 @@ public final class BookLibraryActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == AppUpdater.INSTALL_PERMISSION) {
+            updater.permissionReturned();
+            return;
+        }
         if (requestCode != PICK || resultCode != RESULT_OK || data == null) return;
         List<Uri> selected = new ArrayList<>();
         if (data.getClipData() != null) {
@@ -746,6 +785,8 @@ public final class BookLibraryActivity extends Activity {
         current = book;
         pageIndex = Math.max(0, Math.min(book.currentPage, Math.max(0, book.pages - 1)));
         screen = "reader";
+        backButton.setVisibility(View.VISIBLE);
+        settingsButton.setVisibility(View.GONE);
         headerTitle.setText(book.title);
         body.removeAllViews();
         LinearLayout controls = row();
@@ -754,11 +795,14 @@ public final class BookLibraryActivity extends Activity {
         controls.addView(prevPage, new LinearLayout.LayoutParams(0, dp(48), 1));
         pageCounter = text("", 13, MUTED);
         pageCounter.setGravity(Gravity.CENTER);
+        pageCounter.setContentDescription("跳转到指定页");
+        pageCounter.setOnClickListener(view -> jumpToPage());
         controls.addView(pageCounter, new LinearLayout.LayoutParams(dp(72), dp(48)));
         controls.addView(nextPage, new LinearLayout.LayoutParams(0, dp(48), 1));
         body.addView(controls);
         readerStatus = text("点课本上的英文听朗读", 13, MUTED);
-        body.addView(readerStatus, new LinearLayout.LayoutParams(-1, dp(36)));
+        readerStatus.setMinHeight(dp(36));
+        body.addView(readerStatus, new LinearLayout.LayoutParams(-1, -2));
         pageFrame = new FrameLayout(this);
         pageImage = new ImageView(this);
         pageImage.setAdjustViewBounds(true);
@@ -767,13 +811,28 @@ public final class BookLibraryActivity extends Activity {
         pageImage.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> placeHotspots());
         body.addView(pageFrame, new LinearLayout.LayoutParams(-1, -2));
         addSpace(dp(14));
-        Button list = button("显示识别出的句子", this::showRecognizedLines);
-        body.addView(list, new LinearLayout.LayoutParams(-1, dp(48)));
+        readerAction = button("识别中…", this::showRecognizedLines);
+        body.addView(readerAction, new LinearLayout.LayoutParams(-1, -2));
         openPage(pageIndex);
     }
 
     private void openPage(int selectedPage) {
         if (current == null || selectedPage < 0 || selectedPage >= current.pageCount()) return;
+        cancelPage();
+        readingPage = true;
+        readerAction.setEnabled(false);
+        readerAction.setText("识别中…");
+        readerAction.setOnClickListener(view -> showRecognizedLines());
+        int id = ocrJob;
+        pageTimeout = () -> {
+            if (!isCurrentPage(id)) return;
+            cancelPage();
+            if (ocr != null) ocr.destroy();
+            ocr = null;
+            ocrReady = false;
+            offerPageRetry("识别超时，请重试");
+        };
+        main.postDelayed(pageTimeout, 45000);
         recognizedLines = new JSONArray();
         speakingHotspot = null;
         pageIndex = selectedPage;
@@ -784,6 +843,8 @@ public final class BookLibraryActivity extends Activity {
         nextPage.setEnabled(pageIndex + 1 < current.pageCount());
         readerStatus.setText("正在打开课本页面…");
         pageFrame.removeViews(1, Math.max(0, pageFrame.getChildCount() - 1));
+        pageImage.setImageDrawable(null);
+        bodyScroll.scrollTo(0, 0);
         if (current.remote) {
             File image = new File(current.directory(this), pageName(pageIndex + 1));
             loadImageFile(image, pageIndex);
@@ -795,9 +856,53 @@ public final class BookLibraryActivity extends Activity {
         }
     }
 
+    private void jumpToPage() {
+        EditText input = new EditText(this);
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        input.setSingleLine(true);
+        input.setHint("1–" + current.pageCount());
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("跳到第几页")
+            .setView(input).setNegativeButton("取消", null).setPositiveButton("前往", null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            int target;
+            try { target = Integer.parseInt(input.getText().toString()); }
+            catch (NumberFormatException ignored) { target = 0; }
+            if (target < 1 || target > current.pageCount()) {
+                input.setError("请输入 1 到 " + current.pageCount() + " 之间的页码");
+                return;
+            }
+            dialog.dismiss();
+            openPage(target - 1);
+        });
+    }
+
+    private void cancelPage() {
+        ocrJob++;
+        finishPage();
+        if (voice != null) voice.stop();
+    }
+
+    private void finishPage() {
+        readingPage = false;
+        pendingOcr = null;
+        if (pageTimeout != null) main.removeCallbacks(pageTimeout);
+        pageTimeout = null;
+    }
+
+    private boolean isCurrentPage(int id) {
+        return id == ocrJob && readingPage && "reader".equals(screen) && !isDestroyed();
+    }
+
+    private void offerPageRetry(String message) {
+        readerStatus.setText(message);
+        readerAction.setText("重新识别本页");
+        readerAction.setEnabled(true);
+        readerAction.setOnClickListener(view -> openPage(pageIndex));
+    }
+
     private void loadImageFile(File file, int selectedPage) {
-        int id = ++ocrJob;
-        worker.execute(() -> {
+        int id = ocrJob;
+        pageWorker.execute(() -> {
             try {
                 Bitmap bitmap = decodeFile(file);
                 if (bitmap == null) throw new IOException("教材页面不存在或图片损坏");
@@ -817,11 +922,12 @@ public final class BookLibraryActivity extends Activity {
     }
 
     private void loadPdfPage(int selectedPage) {
-        int id = ++ocrJob;
-        worker.execute(() -> {
-            try (ParcelFileDescriptor descriptor = current.legacyUri()
-                    ? getContentResolver().openFileDescriptor(Uri.parse(current.sources.optString(0)), "r")
-                    : ParcelFileDescriptor.open(new File(current.directory(this), "book.pdf"), ParcelFileDescriptor.MODE_READ_ONLY);
+        int id = ocrJob;
+        Book book = current;
+        pageWorker.execute(() -> {
+            try (ParcelFileDescriptor descriptor = book.legacyUri()
+                    ? getContentResolver().openFileDescriptor(Uri.parse(book.sources.optString(0)), "r")
+                    : ParcelFileDescriptor.open(new File(book.directory(this), "book.pdf"), ParcelFileDescriptor.MODE_READ_ONLY);
                  PdfRenderer renderer = new PdfRenderer(descriptor);
                  PdfRenderer.Page pdfPage = renderer.openPage(selectedPage)) {
                 float scale = 1800f / Math.max(pdfPage.getWidth(), pdfPage.getHeight());
@@ -829,18 +935,24 @@ public final class BookLibraryActivity extends Activity {
                     Math.max(1, Math.round(pdfPage.getHeight() * scale)), Bitmap.Config.ARGB_8888);
                 bitmap.eraseColor(Color.WHITE);
                 pdfPage.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-                current.pages = renderer.getPageCount();
-                main.post(() -> { if (selectedPage == pageIndex) pageCounter.setText((pageIndex + 1) + " / " + current.pages); });
+                int pages = renderer.getPageCount();
+                main.post(() -> {
+                    if (!isCurrentPage(id)) return;
+                    book.pages = pages;
+                    pageCounter.setText((selectedPage + 1) + " / " + pages);
+                    nextPage.setEnabled(selectedPage + 1 < pages);
+                    saveShelf();
+                });
                 setPageBitmap(id, selectedPage, bitmap);
             } catch (Exception error) { main.post(() -> setReadError(id, error)); }
         });
     }
 
     private void loadLegacyImage(int selectedPage) {
-        int id = ++ocrJob;
-        worker.execute(() -> {
+        int id = ocrJob;
+        Uri uri = Uri.parse(current.sources.optString(selectedPage));
+        pageWorker.execute(() -> {
             try {
-                Uri uri = Uri.parse(current.sources.optString(selectedPage));
                 BitmapFactory.Options options = new BitmapFactory.Options();
                 options.inJustDecodeBounds = true;
                 try (InputStream input = getContentResolver().openInputStream(uri)) { BitmapFactory.decodeStream(input, null, options); }
@@ -857,9 +969,7 @@ public final class BookLibraryActivity extends Activity {
 
     private void setPageBitmap(int id, int selectedPage, Bitmap bitmap) {
         main.post(() -> {
-            if (id != ocrJob || isDestroyed()) { bitmap.recycle(); return; }
-            if (currentBitmap != null && currentBitmap != bitmap) currentBitmap.recycle();
-            currentBitmap = bitmap;
+            if (!isCurrentPage(id)) { bitmap.recycle(); return; }
             pageImage.setImageBitmap(bitmap);
             readerStatus.setText("正在识别英文…");
             runOcr(bitmap, id, selectedPage);
@@ -867,16 +977,20 @@ public final class BookLibraryActivity extends Activity {
     }
 
     private void runOcr(Bitmap bitmap, int id, int selectedPage) {
-        if (!ocrReady) { readerStatus.setText("识别引擎正在启动…"); main.postDelayed(() -> {
-            if (id == ocrJob && currentBitmap == bitmap && ocrReady) runOcr(bitmap, id, selectedPage);
-        }, 300); return; }
-        worker.execute(() -> {
+        if (!ocrReady) {
+            readerStatus.setText("识别引擎正在启动…");
+            pendingOcr = () -> runOcr(bitmap, id, selectedPage);
+            if (ocr == null) createOcr();
+            return;
+        }
+        readerStatus.setText("正在识别英文…");
+        pageWorker.execute(() -> {
             try {
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 88, bytes)) throw new IOException("图片转换失败");
                 String encoded = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
                 main.post(() -> {
-                    if (id != ocrJob || isDestroyed()) return;
+                    if (!isCurrentPage(id)) return;
                     ocr.evaluateJavascript("fragments.length=0", null);
                     for (int i = 0; i < encoded.length(); i += 32768) {
                         String part = encoded.substring(i, Math.min(i + 32768, encoded.length()));
@@ -889,18 +1003,22 @@ public final class BookLibraryActivity extends Activity {
     }
 
     private void setReadError(int id, Exception error) {
-        if (id != ocrJob || isDestroyed()) return;
-        readerStatus.setText("页面读取失败：" + (error.getMessage() == null ? "请重试" : error.getMessage()));
+        if (!isCurrentPage(id)) return;
+        finishPage();
+        offerPageRetry("无法处理这一页，请重试");
+        android.util.Log.w("LittleFoxBooks", "Page processing failed", error);
     }
 
     private void onOcrResult(int id, String json, boolean failed) {
-        if (id != ocrJob || isDestroyed()) return;
+        if (!isCurrentPage(id)) return;
+        finishPage();
         recognizedLines = new JSONArray();
-        if (failed) { readerStatus.setText("没有识别到英文，可以查看识别列表或换一张清晰照片。"); return; }
+        if (failed) { offerPageRetry("英文识别失败，请重试"); return; }
         try {
             JSONArray lines = new JSONArray(json);
             recognizedLines = lines;
-            readerStatus.setText(lines.length() > 0 ? "识别到 " + lines.length() + " 行英文 · 点原页文字朗读" : "没有识别到英文，可以查看识别列表。");
+            if (lines.length() == 0) { offerPageRetry("本页未识别到英文"); return; }
+            readerStatus.setText("点原页上的文字朗读 · " + lines.length() + " 行英文");
             for (int i = 0; i < lines.length(); i++) {
                 JSONObject item = lines.getJSONObject(i);
                 String line = item.getString("text");
@@ -916,7 +1034,9 @@ public final class BookLibraryActivity extends Activity {
                 pageFrame.addView(hotspot, new FrameLayout.LayoutParams(0, 0));
             }
             placeHotspots();
-        } catch (Exception error) { readerStatus.setText("识别结果无法显示"); }
+            readerAction.setText("查看识别结果");
+            readerAction.setEnabled(true);
+        } catch (Exception error) { offerPageRetry("识别结果无法显示，请重试"); }
     }
 
     private void placeHotspots() {
@@ -930,7 +1050,7 @@ public final class BookLibraryActivity extends Activity {
             int top = Math.round(image.top + box.top * image.height());
             int right = Math.round(image.left + box.right * image.width());
             int bottom = Math.round(image.top + box.bottom * image.height());
-            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(Math.max(dp(20), right - left), Math.max(dp(18), bottom - top));
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(Math.max(1, right - left), Math.max(1, bottom - top));
             params.leftMargin = left;
             params.topMargin = top;
             hotspot.setLayoutParams(params);
@@ -941,8 +1061,13 @@ public final class BookLibraryActivity extends Activity {
         if (speakingHotspot != null) speakingHotspot.setBackground(shape(Color.TRANSPARENT, 4));
         speakingHotspot = hotspot;
         hotspot.setBackground(shape(0x66F6BF43, 4));
-        if (voiceReady) voice.speak(line, TextToSpeech.QUEUE_FLUSH, null, "book-line");
-        else Toast.makeText(this, "系统英文语音不可用", Toast.LENGTH_SHORT).show();
+        if (!voiceReady || voice.speak(line, TextToSpeech.QUEUE_FLUSH, null, "book-line") == TextToSpeech.ERROR) {
+            showVoiceError();
+        }
+    }
+
+    private void showVoiceError() {
+        Toast.makeText(this, "英文朗读失败，请检查系统文字转语音设置", Toast.LENGTH_LONG).show();
     }
 
     private void showRecognizedLines() {
@@ -990,7 +1115,13 @@ public final class BookLibraryActivity extends Activity {
                 }
                 return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", null, new ByteArrayInputStream(new byte[0]));
             }
-            @Override public void onPageFinished(WebView view, String url) { if (OCR_URL.equals(url)) { ocrReady = true; } }
+            @Override public void onPageFinished(WebView view, String url) {
+                if (view != ocr || !OCR_URL.equals(url)) return;
+                ocrReady = true;
+                Runnable task = pendingOcr;
+                pendingOcr = null;
+                if (task != null) task.run();
+            }
         });
         ocr.loadUrl(OCR_URL);
     }
@@ -1003,12 +1134,29 @@ public final class BookLibraryActivity extends Activity {
         else super.onBackPressed();
     }
 
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && updater != null) updater.showPendingOffer();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (updater != null) updater.save(state);
+    }
+
+    @Override protected void onStop() {
+        if (voice != null) voice.stop();
+        super.onStop();
+    }
+
     @Override protected void onDestroy() {
         cancelDownload = true;
         worker.shutdownNow();
+        pageWorker.shutdownNow();
+        main.removeCallbacksAndMessages(null);
+        if (updater != null) updater.destroy();
         if (voice != null) { voice.stop(); voice.shutdown(); }
         if (ocr != null) ocr.destroy();
-        if (currentBitmap != null) currentBitmap.recycle();
         super.onDestroy();
     }
 

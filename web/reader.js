@@ -1,5 +1,5 @@
 let engine;
-async function recognize(canvas) {
+async function recognize(canvas, cleanBackground = true) {
   if (!engine) {
     const url = URL.createObjectURL(new Blob([engineSource], {type:'text/javascript'}));
     const data = Uint8Array.from(atob(englishData), c => c.charCodeAt(0));
@@ -13,13 +13,15 @@ async function recognize(canvas) {
   clean.width=canvas.width;
   clean.height=canvas.height;
   const ctx=clean.getContext('2d');
-  const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height);
-  for(let i=0;i<pixels.data.length;i+=4) {
-    const [r,g,b]=[pixels.data[i],pixels.data[i+1],pixels.data[i+2]];
-    if(r+g+b>400) pixels.data.fill(255,i,i+3);
+  if (cleanBackground) {
+    const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height);
+    for(let i=0;i<pixels.data.length;i+=4) {
+      const [r,g,b]=[pixels.data[i],pixels.data[i+1],pixels.data[i+2]];
+      if(r+g+b>400) pixels.data.fill(255,i,i+3);
+    }
+    ctx.putImageData(pixels,0,0);
   }
-  ctx.putImageData(pixels,0,0);
-  const {data} = await worker.recognize(clean);
+  const {data} = await worker.recognize(cleanBackground ? clean : canvas);
   return data.lines.filter(line => line.confidence > 32).map(line => ({
     ...line.bbox, text:line.text.trim().replace(/(^|\s)\|(?=\s|[’']|$)/g, '$1I')
   }));
